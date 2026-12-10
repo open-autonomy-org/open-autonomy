@@ -67,6 +67,9 @@ const { codexAccess }: typeof import('../base/.open-autonomy/codex-auth.ts') = a
 const { installHostRuntime, runtimeInstallIdentity }: typeof import('../base/.open-autonomy/install-runtime.ts') = await import(resolve(host, 'install-runtime.ts'));
 const { agentHarness, agentModels, parseAgent, profileHarness, readAgent, renderWorkerForms }: typeof import('../base/.open-autonomy/agent.ts') = await import(resolve(host, 'agent.ts'));
 const argv = process.argv.slice(2);
+// the keeper's lease on this stack (below, where the stop is), read once and told to no program this process starts
+const lease = process.env.OPEN_AUTONOMY_KEEPER_LEASE === 'stdin';
+delete process.env.OPEN_AUTONOMY_KEEPER_LEASE;
 const arg = (name: string): string | undefined => { const i = argv.indexOf(name); return i >= 0 ? argv[i + 1] : undefined; };
 // A managed executor keeps credentials, reporting and supervision on this host.
 // The bare entrypoint below remains the development/rehearsal path.
@@ -247,10 +250,7 @@ for (const sig of stopSignals) process.on(sig, () => stop(sig));
 // stack's stdin as a pipe it never writes. The kernel closes it when the keeper ends, so a keeper killed outright
 // (SIGKILL), which can stop nothing, still ends its stack: a stack left running would keep the valve's port and the
 // home, and every later stack would fail to start beside it. A keeper that names none (one whose code predates this,
-// starting a newer stack at a handover) gives no lease to watch. The name is this stack's alone; its services are
-// not told it.
-const lease = process.env.OPEN_AUTONOMY_KEEPER_LEASE === 'stdin';
-delete process.env.OPEN_AUTONOMY_KEEPER_LEASE;
+// starting a newer stack at a handover) gives no lease to watch (the lease is read where argv is).
 if (lease) void (async () => { try { for await (const _ of Bun.stdin.stream()) { /* nothing is written */ } } finally { await stop('the keeper ended'); } })();
 // The startup's await points: once a signal has arrived, the start goes no further (the handler above exits the process
 // when what it already started has exited). Startup code between two awaits runs whole, so these are the only places a
