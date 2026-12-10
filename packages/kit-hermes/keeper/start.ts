@@ -115,7 +115,7 @@ if (!retainedInstall && !argv.includes('--stack-child')) {
   for (const signal of stopSignals) process.on(signal, () => { stopping = true; const live = child; if (live) stopWorkChild(live, () => live.kill(constants.signals[signal]), { signal: constants.signals[signal] }); });
   let entry = Bun.main;
   while (!stopping) {
-    child = spawnWork(() => Bun.spawn({ cmd: ['bun', entry, ...argv, '--stack-child'], stdio: ['ignore', 'inherit', 'inherit'] }), 'bun', { stoppedExitCodes: [75] });
+    child = spawnWork(() => Bun.spawn({ cmd: ['bun', entry, ...argv, '--stack-child'], env: { ...process.env, OPEN_AUTONOMY_KEEPER_LEASE: 'stdin' }, stdio: ['pipe', 'inherit', 'inherit'] }), 'bun', { stoppedExitCodes: [75] });
     const code = await child.exited;
     if (stopping || code !== 75) { await closeWorkLedger(); process.exit(stopping ? 0 : code); }
     entry = resolve(project, '.open-autonomy/start.ts');
@@ -231,17 +231,27 @@ function spawn(name: string, cmd: string[], opts: { cwd?: string; env?: Record<s
 // winding down (a tick in flight) makes that successor find it "already running" and die at once.
 // Every child is told SIGTERM whichever signal arrived: it is the stop every service has always been sent here (the
 // orchestrator records each conversation to resume on it), while what SIGHUP means is each program's own.
-for (const sig of stopSignals) process.on(sig, async () => {
+const stop = async (why: string) => {
   if (ending) return;
   ending = true;
-  say(`${sig}: stopping ${children.length} service(s)${helpers.size ? ` and ${helpers.size} command(s) in flight` : ''}; nothing new starts`);
+  say(`${why}: stopping ${children.length} service(s)${helpers.size ? ` and ${helpers.size} command(s) in flight` : ''}; nothing new starts`);
   const live = [...children.map((c) => c.proc), ...helpers];
   for (const proc of live) stopWorkChild(proc, () => proc.kill(constants.signals.SIGTERM), { signal: constants.signals.SIGTERM });
   const bound = new Promise<void>((done) => setTimeout(done, 15_000));
   await Promise.race([Promise.all(live.map((proc) => proc.exited)), bound]);
   for (const proc of live) if (proc.exitCode === null && proc.signalCode === null) stopWorkChild(proc, () => proc.kill('SIGKILL'), { signal: 'SIGKILL' });
   await closeWorkLedger(); process.exit(0);
-});
+};
+for (const sig of stopSignals) process.on(sig, () => stop(sig));
+// A keeper that names its lease (OPEN_AUTONOMY_KEEPER_LEASE=stdin: install-owner.ts, the supervisor above) holds this
+// stack's stdin as a pipe it never writes. The kernel closes it when the keeper ends, so a keeper killed outright
+// (SIGKILL), which can stop nothing, still ends its stack: a stack left running would keep the valve's port and the
+// home, and every later stack would fail to start beside it. A keeper that names none (one whose code predates this,
+// starting a newer stack at a handover) gives no lease to watch. The name is this stack's alone; its services are
+// not told it.
+const lease = process.env.OPEN_AUTONOMY_KEEPER_LEASE === 'stdin';
+delete process.env.OPEN_AUTONOMY_KEEPER_LEASE;
+if (lease) void (async () => { try { for await (const _ of Bun.stdin.stream()) { /* nothing is written */ } } finally { await stop('the keeper ended'); } })();
 // The startup's await points: once a signal has arrived, the start goes no further (the handler above exits the process
 // when what it already started has exited). Startup code between two awaits runs whole, so these are the only places a
 // signal can have arrived since the last check.
